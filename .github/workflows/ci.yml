@@ -189,16 +189,28 @@ jobs:
             --type cyclonedx --predicate sbom.cdx.json "$IMAGE"
 
       # The same identity check admission makes, so a digest this job reports
-      # is one the platform will admit.
+      # is one the platform will admit. ECR Public can take a few seconds to
+      # list a tag it has just accepted. The first run of
+      # platform.reference-app got "no signatures found" one second after
+      # pushing the .sig tag, and the same command passed a minute later.
+      # So verification is retried for up to two minutes; a digest that is
+      # really unsigned still fails, only later.
       - name: Verify as admission will
         env:
           IMAGE: ${{ steps.repo.outputs.uri }}@${{ steps.build.outputs.digest }}
           ISSUER: https://token.actions.githubusercontent.com
           SIGNER: '^https://github\.com/idp-platform-apps/[a-z0-9-]+\.[a-z0-9-]+/\.github/workflows/ci\.yml@refs/heads/main$'
         run: |
-          cosign verify --certificate-oidc-issuer "$ISSUER" --certificate-identity-regexp "$SIGNER" "$IMAGE" > /dev/null
-          cosign verify-attestation --type cyclonedx --certificate-oidc-issuer "$ISSUER" --certificate-identity-regexp "$SIGNER" "$IMAGE" > /dev/null
-          echo "signature and SBOM attestation verify for $IMAGE"
+          for attempt in 1 2 3 4 5 6 7 8; do
+            if cosign verify --certificate-oidc-issuer "$ISSUER" --certificate-identity-regexp "$SIGNER" "$IMAGE" > /dev/null \
+              && cosign verify-attestation --type cyclonedx --certificate-oidc-issuer "$ISSUER" --certificate-identity-regexp "$SIGNER" "$IMAGE" > /dev/null; then
+              echo "signature and SBOM attestation verify for $IMAGE (attempt $attempt)"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "signature or SBOM attestation still not verifiable for $IMAGE"
+          exit 1
 
       - name: Job summary
         env:
